@@ -1,0 +1,19 @@
+# Compiled class files
+bin/
+*.class
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Test configs (may contain sensitive data)
+*.seospiderconfig
+!examples/*.seospiderconfig
+
+# Logs
+*.log

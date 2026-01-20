@@ -1,0 +1,6 @@
+{
+    "mCrawlConfig.mMaxUrls": 10000,
+    "mCrawlConfig.mMaxDepth": 5,
+    "mCrawlConfig.mRobotsTxtMode": "IGNORE",
+    "mCrawlConfig.mRenderingMode": "JAVASCRIPT"
+}
