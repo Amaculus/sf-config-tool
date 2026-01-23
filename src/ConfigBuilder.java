@@ -73,9 +73,24 @@ public class ConfigBuilder {
             "mCrawlConfig.mRespectCanonical",
             "mCrawlConfig.mRenderingMode",
             "mCrawlConfig.mCrawlDelay",
+            "mCrawlConfig.mStoreOriginalHtml",
+            "mCrawlConfig.mStoreRenderedHtml",
+            "mCrawlConfig.mExtractHttpHeader",
+            "mCrawlConfig.mExtractCookies",
+            "mCrawlConfig.mInspectAccessibility",
             "mUserAgentConfig.mUserAgent",
             "mUserAgentConfig.mPreset",
-            "mContentConfig.mMinContentLength"
+            "mContentConfig.mMinContentLength",
+            "mLanguageToolConfig.mSpellCheckEnabled",
+            "mLanguageToolConfig.mGrammarCheckEnabled",
+            "mDuplicateConfig.mNearDuplicateChecking",
+            "mDuplicateConfig.mNearDuplicateThreshold",
+            "mSpiderStructuredDataConfig.mExtractJsonLd",
+            "mSpiderStructuredDataConfig.mExtractMicrodata",
+            "mSpiderStructuredDataConfig.mExtractRdfa",
+            "mSpiderStructuredDataConfig.mGoogleValidation",
+            "mSpiderStructuredDataConfig.mSchemaDotOrgValidation",
+            "mSpiderStructuredDataConfig.mCaseSensitiveValidation"
     ));
 
     private static final Set<String> LIST_ALLOWLIST = new LinkedHashSet<>(Arrays.asList(
@@ -97,6 +112,8 @@ public class ConfigBuilder {
     private static final String VIRTUAL_EXCLUDE_PATTERNS = "mExcludeManager.mExcludePatterns";
     private static final String VIRTUAL_EXCLUDE_URLS = "mExcludeManager.mExcludeUrls";
     private static final String VIRTUAL_EXTRACTIONS = "mCustomExtractionConfig.extractions";
+    private static final String VIRTUAL_CUSTOM_SEARCHES = "mCustomSearchConfig.searches";
+    private static final String VIRTUAL_CUSTOM_JAVASCRIPT = "mCustomJavaScriptConfig.javascript";
 
     private static final int MAX_DEPTH = 10;
 
@@ -178,7 +195,7 @@ public class ConfigBuilder {
     private static void handleBuild(Args args) throws Exception {
         Path templatePath = validatePath(requireArg(args, "template"), true);
         Path outputPath = validatePath(requireArg(args, "output"), false);
-        String patchJson = requireArg(args, "patches");
+        String patchJson = resolvePatchesArg(args);
         boolean dryRun = args.flags.contains("dry-run");
 
         Object root = readConfig(templatePath);
@@ -212,9 +229,43 @@ public class ConfigBuilder {
             }
         }
 
+        if (patches.has("custom_searches")) {
+            JsonElement searchEl = patches.get("custom_searches");
+            if (!searchEl.isJsonArray()) {
+                throw new CliException(ERROR_VALIDATION, 1, "custom_searches must be an array", null);
+            }
+            List<Map<String, Object>> before = extractCustomSearches(root);
+            applyCustomSearchPatches(root, searchEl.getAsJsonArray(), warnings);
+            List<Map<String, Object>> after = extractCustomSearches(root);
+            if (!Objects.equals(before, after)) {
+                Map<String, Object> change = new LinkedHashMap<>();
+                change.put("path", VIRTUAL_CUSTOM_SEARCHES);
+                change.put("before", before);
+                change.put("after", after);
+                changes.add(change);
+            }
+        }
+
+        if (patches.has("custom_javascript")) {
+            JsonElement jsEl = patches.get("custom_javascript");
+            if (!jsEl.isJsonArray()) {
+                throw new CliException(ERROR_VALIDATION, 1, "custom_javascript must be an array", null);
+            }
+            List<Map<String, Object>> before = extractCustomJavaScript(root);
+            applyCustomJavaScriptPatches(root, jsEl.getAsJsonArray(), warnings);
+            List<Map<String, Object>> after = extractCustomJavaScript(root);
+            if (!Objects.equals(before, after)) {
+                Map<String, Object> change = new LinkedHashMap<>();
+                change.put("path", VIRTUAL_CUSTOM_JAVASCRIPT);
+                change.put("before", before);
+                change.put("after", after);
+                changes.add(change);
+            }
+        }
+
         for (Map.Entry<String, JsonElement> entry : patches.entrySet()) {
             String path = entry.getKey();
-            if ("extractions".equals(path)) {
+            if ("extractions".equals(path) || "custom_searches".equals(path) || "custom_javascript".equals(path)) {
                 continue;
             }
 
@@ -462,6 +513,8 @@ public class ConfigBuilder {
                 parsed.options.put("output", args[++i]);
             } else if ("--patches".equals(arg) && i + 1 < args.length) {
                 parsed.options.put("patches", args[++i]);
+            } else if ("--patches-file".equals(arg) && i + 1 < args.length) {
+                parsed.options.put("patches-file", args[++i]);
             } else if ("--prefix".equals(arg) && i + 1 < args.length) {
                 parsed.options.put("prefix", args[++i]);
             } else if ("--config-a".equals(arg) && i + 1 < args.length) {
@@ -500,6 +553,23 @@ public class ConfigBuilder {
             throw new CliException(ERROR_VALIDATION, 1, "Missing required argument: --" + key, null);
         }
         return value;
+    }
+
+    private static String resolvePatchesArg(Args args) throws CliException {
+        String patchFile = args.options.get("patches-file");
+        if (patchFile != null && !patchFile.trim().isEmpty()) {
+            try {
+                return Files.readString(Paths.get(patchFile), StandardCharsets.UTF_8);
+            } catch (IOException ex) {
+                throw new CliException(ERROR_IO, 2, "Unable to read patches file", null);
+            }
+        }
+
+        String patchJson = args.options.get("patches");
+        if (patchJson == null || patchJson.trim().isEmpty()) {
+            throw new CliException(ERROR_VALIDATION, 1, "Missing required argument: --patches or --patches-file", null);
+        }
+        return patchJson;
     }
 
     private static Path validatePath(String raw, boolean mustExist) throws CliException {
@@ -650,6 +720,22 @@ public class ConfigBuilder {
             info.length = rules.size();
             out.put(VIRTUAL_EXTRACTIONS, info);
         }
+
+        List<Map<String, Object>> searches = extractCustomSearches(root);
+        if (searches != null) {
+            FieldInfo info = new FieldInfo("custom_searches", searches);
+            info.isList = true;
+            info.length = searches.size();
+            out.put(VIRTUAL_CUSTOM_SEARCHES, info);
+        }
+
+        List<Map<String, Object>> scripts = extractCustomJavaScript(root);
+        if (scripts != null) {
+            FieldInfo info = new FieldInfo("custom_javascript", scripts);
+            info.isList = true;
+            info.length = scripts.size();
+            out.put(VIRTUAL_CUSTOM_JAVASCRIPT, info);
+        }
     }
 
     private static List<Map<String, Object>> extractRules(Object root) {
@@ -693,6 +779,359 @@ public class ConfigBuilder {
             map.put("attribute", attribute.toString());
         }
         return map;
+    }
+
+    private static List<Map<String, Object>> extractCustomSearches(Object root) {
+        Object custom = getNestedField(root, "mCustomSearchConfig");
+        if (custom == null) {
+            return null;
+        }
+
+        Object listObj = getNestedField(custom, "mSearches");
+        if (!(listObj instanceof List)) {
+            return new ArrayList<>();
+        }
+
+        List<?> rawList = (List<?>) listObj;
+        List<Map<String, Object>> searches = new ArrayList<>();
+        for (Object rule : rawList) {
+            Map<String, Object> ruleMap = customSearchToMap(rule);
+            if (ruleMap != null) {
+                searches.add(ruleMap);
+            }
+        }
+        return searches;
+    }
+
+    private static Map<String, Object> customSearchToMap(Object rule) {
+        if (rule == null) {
+            return null;
+        }
+        Map<String, Object> map = new LinkedHashMap<>();
+        Object name = getNestedField(rule, "mName");
+        Object mode = getNestedField(rule, "mMode");
+        Object dataType = getNestedField(rule, "mDataType");
+        Object query = getNestedField(rule, "mQuery");
+        Object caseSensitive = getNestedField(rule, "mCaseSensitiveTextSearch");
+        Object scope = getNestedField(rule, "mScope");
+        Object xpath = getNestedField(rule, "mXPath");
+
+        map.put("name", name == null ? null : name.toString());
+        map.put("mode", mapEnumName(mode));
+        map.put("dataType", mapEnumName(dataType));
+        map.put("query", query == null ? null : query.toString());
+        if (caseSensitive != null) {
+            map.put("caseSensitive", caseSensitive);
+        }
+        map.put("scope", mapEnumName(scope));
+        if (xpath != null && !xpath.toString().isEmpty()) {
+            map.put("xpath", xpath.toString());
+        }
+        return map;
+    }
+
+    private static void applyCustomSearchPatches(Object root, JsonArray ops, List<String> warnings) throws CliException {
+        Object custom = getNestedField(root, "mCustomSearchConfig");
+        if (custom == null) {
+            throw new CliException(ERROR_VALIDATION, 1, "Custom search config not found", null);
+        }
+
+        Object listObj = getNestedField(custom, "mSearches");
+        List<Object> list;
+        if (listObj instanceof List) {
+            list = (List<Object>) listObj;
+        } else {
+            list = new ArrayList<>();
+            setNestedField(custom, "mSearches", list);
+        }
+
+        for (JsonElement opEl : ops) {
+            if (!opEl.isJsonObject()) {
+                throw new CliException(ERROR_VALIDATION, 1, "Invalid custom search op entry", null);
+            }
+            JsonObject opObj = opEl.getAsJsonObject();
+            String op = getJsonString(opObj, "op");
+            if (op == null) {
+                throw new CliException(ERROR_VALIDATION, 1, "Custom search op missing 'op'", null);
+            }
+            String opLower = op.toLowerCase(Locale.ROOT);
+
+            if ("clear".equals(opLower)) {
+                list.clear();
+                continue;
+            }
+
+            if ("remove".equals(opLower)) {
+                String name = getJsonString(opObj, "name");
+                if (name == null) {
+                    throw new CliException(ERROR_VALIDATION, 1, "Custom search remove requires name", null);
+                }
+                boolean removed = removeCustomSearchByName(list, name);
+                if (!removed) {
+                    warnings.add("Custom search not found for removal: " + name);
+                }
+                continue;
+            }
+
+            if ("add".equals(opLower)) {
+                String name = getJsonString(opObj, "name");
+                String query = getJsonString(opObj, "query");
+                String mode = getJsonString(opObj, "mode");
+                String dataType = getJsonString(opObj, "dataType");
+                String scope = getJsonString(opObj, "scope");
+                Boolean caseSensitive = getJsonBoolean(opObj, "caseSensitive");
+                String xpath = getJsonString(opObj, "xpath");
+                if (name == null || query == null) {
+                    throw new CliException(ERROR_VALIDATION, 1, "Custom search add requires name and query", null);
+                }
+
+                Object searchMode = parseSearchMode(mode == null ? "CONTAINS" : mode);
+                Object searchDataType = parseSearchDataType(dataType == null ? "TEXT" : dataType);
+                Object searchScope = parseSearchScope(scope == null ? "HTML" : scope);
+                boolean isCaseSensitive = caseSensitive != null && caseSensitive;
+                Object rule = newCustomSearchInfo(name, searchMode, searchDataType, query, isCaseSensitive, searchScope, xpath);
+                removeCustomSearchByName(list, name);
+                list.add(rule);
+                continue;
+            }
+
+            throw new CliException(ERROR_VALIDATION, 1, "Unsupported custom search op: " + op, null);
+        }
+    }
+
+    private static boolean removeCustomSearchByName(List<Object> list, String name) {
+        for (int i = 0; i < list.size(); i++) {
+            Object rule = list.get(i);
+            Object ruleName = getNestedField(rule, "mName");
+            if (ruleName != null && name.equals(ruleName.toString())) {
+                list.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Object newCustomSearchInfo(
+            String name,
+            Object mode,
+            Object dataType,
+            String query,
+            boolean caseSensitive,
+            Object scope,
+            String xpath
+    ) throws CliException {
+        try {
+            Class<?> infoClass = Class.forName("seo.spider.config.custom.search.CustomSearchInfo");
+            Constructor<?> ctor = infoClass.getDeclaredConstructor(int.class);
+            ctor.setAccessible(true);
+            Object instance = ctor.newInstance(0);
+            setNestedField(instance, "mName", name);
+            setNestedField(instance, "mMode", mode);
+            setNestedField(instance, "mDataType", dataType);
+            setNestedField(instance, "mQuery", query);
+            setNestedField(instance, "mCaseSensitiveTextSearch", caseSensitive);
+            setNestedField(instance, "mScope", scope);
+            if (xpath != null) {
+                setNestedField(instance, "mXPath", xpath);
+            }
+            return instance;
+        } catch (Exception ex) {
+            throw new CliException(ERROR_VALIDATION, 1, "Unable to create custom search rule", null);
+        }
+    }
+
+    private static Object parseSearchMode(String mode) throws CliException {
+        String normalized = mode.toUpperCase(Locale.ROOT);
+        try {
+            Class<?> enumClass = Class.forName("seo.spider.config.custom.search.SearchMode");
+            return Enum.valueOf((Class<Enum>) enumClass, normalized);
+        } catch (Exception ex) {
+            throw new CliException(ERROR_VALIDATION, 1, "Invalid search mode: " + mode, null);
+        }
+    }
+
+    private static Object parseSearchDataType(String dataType) throws CliException {
+        String normalized = dataType.toUpperCase(Locale.ROOT);
+        try {
+            Class<?> enumClass = Class.forName("seo.spider.config.custom.search.SearchDataType");
+            return Enum.valueOf((Class<Enum>) enumClass, normalized);
+        } catch (Exception ex) {
+            throw new CliException(ERROR_VALIDATION, 1, "Invalid search data type: " + dataType, null);
+        }
+    }
+
+    private static Object parseSearchScope(String scope) throws CliException {
+        String normalized = scope.toUpperCase(Locale.ROOT);
+        try {
+            Class<?> enumClass = Class.forName("seo.spider.config.custom.search.SearchScope");
+            return Enum.valueOf((Class<Enum>) enumClass, normalized);
+        } catch (Exception ex) {
+            throw new CliException(ERROR_VALIDATION, 1, "Invalid search scope: " + scope, null);
+        }
+    }
+
+    private static List<Map<String, Object>> extractCustomJavaScript(Object root) {
+        Object custom = getNestedField(root, "mCustomJavaScriptConfig");
+        if (custom == null) {
+            return null;
+        }
+
+        Object listObj = getNestedField(custom, "mJsSnippets");
+        if (!(listObj instanceof List)) {
+            return new ArrayList<>();
+        }
+
+        List<?> rawList = (List<?>) listObj;
+        List<Map<String, Object>> scripts = new ArrayList<>();
+        for (Object rule : rawList) {
+            Map<String, Object> ruleMap = customJavaScriptToMap(rule);
+            if (ruleMap != null) {
+                scripts.add(ruleMap);
+            }
+        }
+        return scripts;
+    }
+
+    private static Map<String, Object> customJavaScriptToMap(Object rule) {
+        if (rule == null) {
+            return null;
+        }
+        Map<String, Object> map = new LinkedHashMap<>();
+        Object name = getNestedField(rule, "mName");
+        Object type = getNestedField(rule, "mType");
+        Object javaScript = getNestedField(rule, "mJavaScript");
+        Object timeout = getNestedField(rule, "mActionTimeoutSecs");
+        Object contentTypes = getNestedField(rule, "mContentTypes");
+
+        map.put("name", name == null ? null : name.toString());
+        map.put("type", mapEnumName(type));
+        map.put("javascript", javaScript == null ? null : javaScript.toString());
+        if (timeout != null) {
+            map.put("timeout_secs", timeout);
+        }
+        if (contentTypes != null && !contentTypes.toString().isEmpty()) {
+            map.put("content_types", contentTypes.toString());
+        }
+        return map;
+    }
+
+    private static void applyCustomJavaScriptPatches(Object root, JsonArray ops, List<String> warnings) throws CliException {
+        Object custom = getNestedField(root, "mCustomJavaScriptConfig");
+        if (custom == null) {
+            throw new CliException(ERROR_VALIDATION, 1, "Custom JavaScript config not found", null);
+        }
+
+        Object listObj = getNestedField(custom, "mJsSnippets");
+        List<Object> list;
+        if (listObj instanceof List) {
+            list = (List<Object>) listObj;
+        } else {
+            list = new ArrayList<>();
+            setNestedField(custom, "mJsSnippets", list);
+        }
+
+        for (JsonElement opEl : ops) {
+            if (!opEl.isJsonObject()) {
+                throw new CliException(ERROR_VALIDATION, 1, "Invalid custom JavaScript op entry", null);
+            }
+            JsonObject opObj = opEl.getAsJsonObject();
+            String op = getJsonString(opObj, "op");
+            if (op == null) {
+                throw new CliException(ERROR_VALIDATION, 1, "Custom JavaScript op missing 'op'", null);
+            }
+            String opLower = op.toLowerCase(Locale.ROOT);
+
+            if ("clear".equals(opLower)) {
+                list.clear();
+                continue;
+            }
+
+            if ("remove".equals(opLower)) {
+                String name = getJsonString(opObj, "name");
+                if (name == null) {
+                    throw new CliException(ERROR_VALIDATION, 1, "Custom JavaScript remove requires name", null);
+                }
+                boolean removed = removeCustomJavaScriptByName(list, name);
+                if (!removed) {
+                    warnings.add("Custom JavaScript not found for removal: " + name);
+                }
+                continue;
+            }
+
+            if ("add".equals(opLower)) {
+                String name = getJsonString(opObj, "name");
+                String javaScript = getJsonString(opObj, "javascript");
+                String type = getJsonString(opObj, "type");
+                Integer timeout = getJsonInt(opObj, "timeout_secs");
+                String contentTypes = getJsonString(opObj, "content_types");
+                if (name == null || javaScript == null) {
+                    throw new CliException(ERROR_VALIDATION, 1, "Custom JavaScript add requires name and javascript", null);
+                }
+
+                Object scriptType = parseCustomJavaScriptType(type == null ? "EXTRACTION" : type);
+                int timeoutSecs = timeout == null ? 10 : timeout;
+                String contentTypeValue = contentTypes == null ? "text/html" : contentTypes;
+                Object rule = newCustomJavaScriptInfo(name, scriptType, javaScript, timeoutSecs, contentTypeValue);
+                removeCustomJavaScriptByName(list, name);
+                list.add(rule);
+                continue;
+            }
+
+            throw new CliException(ERROR_VALIDATION, 1, "Unsupported custom JavaScript op: " + op, null);
+        }
+    }
+
+    private static boolean removeCustomJavaScriptByName(List<Object> list, String name) {
+        for (int i = 0; i < list.size(); i++) {
+            Object rule = list.get(i);
+            Object ruleName = getNestedField(rule, "mName");
+            if (ruleName != null && name.equals(ruleName.toString())) {
+                list.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Object newCustomJavaScriptInfo(
+            String name,
+            Object type,
+            String javaScript,
+            int timeoutSecs,
+            String contentTypes
+    ) throws CliException {
+        try {
+            Class<?> infoClass = Class.forName("seo.spider.config.custom.javascript.CustomJavaScriptInfo");
+            Class<?> typeClass = Class.forName("seo.spider.config.custom.javascript.id142006137");
+            try {
+                Constructor<?> ctor = infoClass.getDeclaredConstructor(
+                        String.class, typeClass, String.class, int.class, String.class);
+                ctor.setAccessible(true);
+                return ctor.newInstance(name, type, javaScript, timeoutSecs, contentTypes);
+            } catch (NoSuchMethodException ex) {
+                Constructor<?> ctor = infoClass.getDeclaredConstructor(int.class);
+                ctor.setAccessible(true);
+                Object instance = ctor.newInstance(0);
+                setNestedField(instance, "mName", name);
+                setNestedField(instance, "mType", type);
+                setNestedField(instance, "mJavaScript", javaScript);
+                setNestedField(instance, "mActionTimeoutSecs", timeoutSecs);
+                setNestedField(instance, "mContentTypes", contentTypes);
+                return instance;
+            }
+        } catch (Exception ex) {
+            throw new CliException(ERROR_VALIDATION, 1, "Unable to create custom JavaScript rule", null);
+        }
+    }
+
+    private static Object parseCustomJavaScriptType(String type) throws CliException {
+        String normalized = type.toUpperCase(Locale.ROOT);
+        try {
+            Class<?> enumClass = Class.forName("seo.spider.config.custom.javascript.id142006137");
+            return Enum.valueOf((Class<Enum>) enumClass, normalized);
+        } catch (Exception ex) {
+            throw new CliException(ERROR_VALIDATION, 1, "Invalid custom JavaScript type: " + type, null);
+        }
     }
 
     private static void applyExtractionPatches(Object root, JsonArray ops, List<String> warnings) throws CliException {
@@ -1226,6 +1665,8 @@ public class ConfigBuilder {
         return ALLOWLIST.contains(path)
                 || LIST_ALLOWLIST.contains(path)
                 || VIRTUAL_EXTRACTIONS.equals(path)
+                || VIRTUAL_CUSTOM_SEARCHES.equals(path)
+                || VIRTUAL_CUSTOM_JAVASCRIPT.equals(path)
                 || isVirtualExcludeField(path);
     }
 
@@ -1235,6 +1676,10 @@ public class ConfigBuilder {
         fields.addAll(LIST_ALLOWLIST);
         fields.add("extractions");
         fields.add(VIRTUAL_EXTRACTIONS);
+        fields.add("custom_searches");
+        fields.add(VIRTUAL_CUSTOM_SEARCHES);
+        fields.add("custom_javascript");
+        fields.add(VIRTUAL_CUSTOM_JAVASCRIPT);
         return fields;
     }
 
@@ -1770,6 +2215,46 @@ public class ConfigBuilder {
             return element.toString();
         }
         return element.getAsString();
+    }
+
+    private static Boolean getJsonBoolean(JsonObject obj, String key) {
+        if (obj == null || key == null) {
+            return null;
+        }
+        JsonElement element = obj.get(key);
+        if (element == null || element.isJsonNull()) {
+            return null;
+        }
+        if (element.isJsonPrimitive()) {
+            try {
+                return element.getAsBoolean();
+            } catch (Exception ex) {
+                return Boolean.parseBoolean(element.getAsString());
+            }
+        }
+        return null;
+    }
+
+    private static Integer getJsonInt(JsonObject obj, String key) {
+        if (obj == null || key == null) {
+            return null;
+        }
+        JsonElement element = obj.get(key);
+        if (element == null || element.isJsonNull()) {
+            return null;
+        }
+        if (element.isJsonPrimitive()) {
+            try {
+                return element.getAsInt();
+            } catch (Exception ex) {
+                try {
+                    return Integer.parseInt(element.getAsString());
+                } catch (Exception ignore) {
+                    return null;
+                }
+            }
+        }
+        return null;
     }
 
     private static void writeJson(Object payload) {
