@@ -1213,6 +1213,7 @@ public class ConfigBuilder {
 
     private static Object newCustomExtractionInfo(String name, Object extractionType, Object dataType, String expression, String attribute) throws CliException {
         try {
+            String safeAttribute = attribute == null ? "" : attribute;
             Class<?> infoClass = Class.forName("seo.spider.extraction.CustomExtractionInfo");
             Class<?> extractionTypeClass = Class.forName("seo.spider.extraction.CustomExtractionInfo$ExtractionType");
             Class<?> dataTypeClass = Class.forName("seo.spider.extraction.CustomExtractionInfo$DataType");
@@ -1221,7 +1222,7 @@ public class ConfigBuilder {
                 Constructor<?> ctor = infoClass.getDeclaredConstructor(
                         String.class, extractionTypeClass, dataTypeClass, String.class, String.class);
                 ctor.setAccessible(true);
-                return ctor.newInstance(name, extractionType, dataType, expression, attribute);
+                return ctor.newInstance(name, extractionType, dataType, expression, safeAttribute);
             } catch (NoSuchMethodException ex) {
                 Constructor<?> ctor = infoClass.getDeclaredConstructor(int.class);
                 ctor.setAccessible(true);
@@ -1230,7 +1231,7 @@ public class ConfigBuilder {
                 setNestedField(instance, "mExtractionType", extractionType);
                 setNestedField(instance, "mDataType", dataType);
                 setNestedField(instance, "mExpression", expression);
-                setNestedField(instance, "mAttribute", attribute);
+                setNestedField(instance, "mAttribute", safeAttribute);
                 return instance;
             }
         } catch (Exception ex) {
